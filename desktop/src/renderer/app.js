@@ -7,7 +7,6 @@ const commandSection = document.querySelector('#command-section');
 const loading = document.querySelector('#loading');
 const loadingCopy = document.querySelector('#loading-copy');
 const results = document.querySelector('#results');
-const emptyState = document.querySelector('#empty-state');
 const filters = document.querySelector('#filters');
 const grid = document.querySelector('#resource-grid');
 const emptyFilter = document.querySelector('#empty-filter');
@@ -24,7 +23,6 @@ const typeNames = { all:'全部', head:'头图', card:'卡片图', image:'正文
 let data = null;
 let activeType = 'all';
 let selected = new Set();
-let loadingTimer;
 
 function showToast(message, isError = false) {
   toast.textContent = message;
@@ -47,16 +45,19 @@ function setStep(number) {
   document.querySelectorAll('.step').forEach(step => step.classList.toggle('active', Number(step.dataset.step) === number));
 }
 
-function setLoading(on) {
+// 与主进程 localPathFromInput 的判断保持一致：盘符路径、UNC 路径、file://、~/ 和 / 开头的路径。
+function looksLocal(value) {
+  const text = String(value).trim().replace(/^["']|["']$/g, '');
+  return /^(file:|[a-z]:([\\/]|$)|\\\\|~([\\/]|$)|\/(?!\/))/i.test(text);
+}
+
+function setLoading(on, local = false) {
   loading.hidden = !on;
   parseButton.disabled = on;
   parseButton.querySelector('span').textContent = on ? '正在解析' : '开始解析';
-  clearInterval(loadingTimer);
   if (on) {
     setStep(1);
-    const messages = ['正在连接微信服务器…','正在识别文章结构…','正在整理媒体资源…','马上就好，正在生成预览…'];
-    let index = 0; loadingCopy.textContent = messages[index];
-    loadingTimer = setInterval(() => { index = Math.min(index + 1, messages.length - 1); loadingCopy.textContent = messages[index]; }, 1800);
+    loadingCopy.textContent = local ? '正在读取…' : '正在解析…';
   }
 }
 
@@ -68,7 +69,8 @@ function renderFilters() {
   filters.innerHTML = typeOrder.map(type => {
     const count = type === 'all' ? data.total : (data.counts[type] || 0);
     if (type !== 'all' && count === 0) return '';
-    return `<button class="filter${activeType === type ? ' active' : ''}" type="button" data-type="${type}" role="tab">${typeNames[type]} <span>${count}</span></button>`;
+    const label = type === 'image' && data.article.local ? '图片' : typeNames[type];
+    return `<button class="filter${activeType === type ? ' active' : ''}" type="button" data-type="${type}" role="tab">${label} <span>${count}</span></button>`;
   }).join('');
 }
 
@@ -77,13 +79,22 @@ function fileKind(resource) {
   catch { return resource.type.toUpperCase(); }
 }
 
+// 本地文件不需要另存，按钮改为在资源管理器中显示。
+function actionHtml(resource) {
+  const name = escapeHtml(resource.name);
+  if (/^file:/i.test(resource.url)) {
+    return `<button class="save-button reveal-button" type="button" title="打开所在文件夹" aria-label="打开 ${name} 所在文件夹"><svg viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg></button>`;
+  }
+  return `<button class="save-button" type="button" title="另存为" aria-label="保存 ${name}"><svg viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M5 20h14"/></svg></button>`;
+}
+
 function cardHtml(resource) {
   const visual = resource.previewUrl
     ? `<img src="${escapeHtml(resource.previewUrl)}" alt="${escapeHtml(resource.alt || resource.name)}" loading="lazy">`
     : `<span class="file-glyph">${escapeHtml(fileKind(resource))}</span>`;
   return `<article class="resource-card${selected.has(resource.id) ? ' selected' : ''}" data-id="${resource.id}">
     <div class="resource-preview"><input class="resource-check" type="checkbox" aria-label="选择 ${escapeHtml(resource.name)}" ${selected.has(resource.id) ? 'checked' : ''}><span class="type-tag">${escapeHtml(resource.typeLabel)}</span>${visual}</div>
-    <div class="resource-info"><div><p class="resource-name" title="${escapeHtml(resource.name)}">${escapeHtml(resource.name)}</p><p class="resource-origin">${escapeHtml(resource.source || 'WECHAT ASSET')}</p></div><button class="save-button" type="button" title="另存为" aria-label="保存 ${escapeHtml(resource.name)}"><svg viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M5 20h14"/></svg></button></div>
+    <div class="resource-info"><div><p class="resource-name" title="${escapeHtml(resource.name)}">${escapeHtml(resource.name)}</p><p class="resource-origin">${escapeHtml(resource.source || '')}</p></div>${actionHtml(resource)}</div>
   </article>`;
 }
 
@@ -103,24 +114,27 @@ function renderGrid() {
 function renderResult(payload) {
   data = payload; activeType = 'all'; selected = new Set(); setStep(2);
   document.querySelector('#article-title').textContent = data.article.title;
-  document.querySelector('#article-meta').textContent = [data.article.author, formatDate(data.article.publishedAt)].filter(Boolean).join(' · ');
+  const local = Boolean(data.article.local);
+  document.querySelector('#article-meta').textContent = [data.article.author, local ? data.article.localPath : '', formatDate(data.article.publishedAt)].filter(Boolean).join(' · ');
+  document.querySelector('#source-button').textContent = local ? '在资源管理器中打开 ↗' : '在浏览器中查看原文 ↗';
   document.querySelector('#total-count').textContent = data.total;
   document.querySelector('#rail-total').textContent = data.total;
   const cover = data.resources.find(item => item.type === 'head') || data.resources.find(item => ['image','card'].includes(item.type));
-  document.querySelector('#summary-cover').innerHTML = cover ? `<img src="${escapeHtml(cover.previewUrl)}" alt="文章封面">` : '<span>WG</span>';
-  renderFilters(); renderGrid(); results.hidden = false; emptyState.hidden = true;
+  document.querySelector('#summary-cover').innerHTML = cover ? `<img src="${escapeHtml(cover.previewUrl)}" alt="封面">` : '<span>WG</span>';
+  renderFilters(); renderGrid(); results.hidden = false;
   commandSection.classList.add('has-results');
 }
 
 form.addEventListener('submit', async event => {
   event.preventDefault();
   const url = urlInput.value.trim(); if (!url) return;
-  setLoading(true); results.hidden = true; emptyState.hidden = true;
+  setLoading(true, looksLocal(url)); results.hidden = true;
   try {
     const payload = await api.parseArticle(url);
-    renderResult(payload); showToast(`解析完成，共找到 ${payload.total} 项资源`);
+    renderResult(payload);
+    showToast(payload.article.truncated ? `文件较多，已列出前 ${payload.total} 项` : `解析完成，共找到 ${payload.total} 项资源`);
   } catch (error) {
-    emptyState.hidden = false; showToast(friendlyError(error, '解析失败，请稍后重试'), true);
+    showToast(friendlyError(error, '解析失败，请稍后重试'), true);
   } finally { setLoading(false); }
 });
 
@@ -147,6 +161,10 @@ grid.addEventListener('click', async event => {
   const saveButton = event.target.closest('.save-button');
   const card = event.target.closest('.resource-card'); if (!card) return;
   const resource = data.resources.find(item => item.id === card.dataset.id);
+  if (saveButton?.classList.contains('reveal-button')) {
+    try { await api.revealResource(resource); } catch (error) { showToast(friendlyError(error, '打开文件夹失败'), true); }
+    return;
+  }
   if (saveButton) {
     saveButton.disabled = true;
     try { const result = await api.saveResource(resource); if (!result.canceled) showToast(`已保存到 ${result.path}`); }

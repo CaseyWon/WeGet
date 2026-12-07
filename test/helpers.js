@@ -58,8 +58,11 @@ export function testConfig(overrides = {}) {
 }
 
 /** 在随机端口启动应用，返回 base URL 和关闭函数。 */
-export async function startTestServer({ fetch, config = testConfig(), logger } = {}) {
-  const app = createApp({ config, fetch, logger });
+// 默认不真的打开资源管理器，需要断言时由测试传入 reveal。
+const noReveal = async () => { throw new Error('reveal not expected in this test'); };
+
+export async function startTestServer({ fetch, config = testConfig(), logger, reveal = noReveal } = {}) {
+  const app = createApp({ config, fetch, logger, reveal });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const base = `http://127.0.0.1:${server.address().port}`;

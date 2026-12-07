@@ -4,7 +4,7 @@
   "private": true,
   "license": "MIT",
   "author": "WeGet",
-  "description": "WeGet 微信公众号文章资源提取桌面应用",
+  "description": "WeGet 桌面版：网页与本地文件夹的媒体资源提取工具：公众号文章、任意网页、短链和本机文件夹",
   "type": "module",
   "main": "src/main.js",
   "scripts": {

@@ -42,7 +42,7 @@ test('returns a redirect without location as-is', async () => {
 
 test('readTextWithLimit enforces the limit without content-length', async () => {
   await assert.rejects(readTextWithLimit(new Response(byteStream(2048)), 1024), error => error.code === 'TOO_LARGE');
-  await assert.rejects(readTextWithLimit(new Response('x', { headers: { 'content-length': '5000' } }), 1024), /文章页面过大/);
+  await assert.rejects(readTextWithLimit(new Response('x', { headers: { 'content-length': '5000' } }), 1024), /页面过大/);
   assert.equal(await readTextWithLimit(new Response('中文内容'), 1024), '中文内容');
   assert.equal(await readTextWithLimit(new Response(null), 1024), '');
 });
@@ -96,7 +96,37 @@ test('fetchArticleHtml maps upstream failures to gateway errors', async () => {
   await assert.rejects(createFetcher(network).fetchArticleHtml(ARTICLE_URL),
     error => error.status === 502 && error.code === 'NETWORK_ERROR');
 
-  await assert.rejects(createFetcher(network).fetchArticleHtml('https://example.com/s/x'), error => error.status === 400);
+  await assert.rejects(createFetcher(network).fetchArticleHtml('ftp://example.com/s/x'), error => error.status === 400);
+});
+
+test('by default any http(s) article URL is accepted', async () => {
+  const { fetch, calls } = fakeUpstream([['https://example.com/post', () => new Response('<title>任意网站</title>')]]);
+  const { html, url } = await createFetcher({ fetch }).fetchArticleHtml('https://example.com/post');
+  assert.match(html, /任意网站/);
+  assert.equal(url.toString(), 'https://example.com/post');
+  assert.equal(calls.length, 1);
+});
+
+test('short links are expanded and the final article URL is returned', async () => {
+  const { fetch, calls } = fakeUpstream([
+    ['https://c1n.cn/AbCd', () => new Response(null, { status: 302, headers: { location: ARTICLE_URL } })],
+    [ARTICLE_URL, () => new Response(articleHtml())]
+  ]);
+  const { url, html } = await createFetcher({ fetch }).fetchArticleHtml('https://c1n.cn/AbCd');
+  assert.equal(url.toString(), ARTICLE_URL);
+  assert.match(html, /一篇测试文章/);
+  assert.deepEqual(calls.map(call => call.url), ['https://c1n.cn/AbCd', ARTICLE_URL]);
+});
+
+test('strictHosts restores the WeChat-only allowlist', async () => {
+  const { fetch, calls } = fakeUpstream([]);
+  const fetcher = createFetcher({ fetch, limits: { strictHosts: true } });
+  await assert.rejects(fetcher.fetchArticleHtml('https://example.com/s/x'), error => error.status === 400);
+  await assert.rejects(fetcher.fetchArticleHtml('https://c1n.cn/AbCd'), error => error.status === 400);
+  await assert.rejects(fetcher.fetchResource('https://example.com/a.png'), error => error.status === 400);
+  assert.equal(calls.length, 0);
+  assert.equal(fetcher.articleHostAllowed('mp.weixin.qq.com'), true);
+  assert.equal(createFetcher({ fetch }).articleHostAllowed('example.com'), true);
 });
 
 test('fetchArticleHtml retries once after a timeout', async () => {
@@ -146,8 +176,11 @@ test('fetchResource times out while waiting for headers', async () => {
 });
 
 test('fetchResource honours an external abort signal', async () => {
+  const abortError = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
   const fetch = (_url, init) => new Promise((_resolve, reject) => {
-    init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    if (init.signal.aborted) return reject(abortError());
+    init.signal.addEventListener('abort', () => reject(abortError()));
+    return undefined;
   });
   const controller = new AbortController();
   const pending = createFetcher({ fetch }).fetchResource('https://mmbiz.qpic.cn/a/b.png', { signal: controller.signal });
@@ -155,8 +188,26 @@ test('fetchResource honours an external abort signal', async () => {
   await assert.rejects(pending, error => error.code === 'ABORTED');
 });
 
-test('fetchResource rejects disallowed hosts before any request', async () => {
-  const { fetch, calls } = fakeUpstream([]);
-  await assert.rejects(createFetcher({ fetch }).fetchResource('http://127.0.0.1/secret'), error => error.status === 400);
-  assert.equal(calls.length, 0);
+test('local and private network addresses are allowed by default', async () => {
+  const { fetch, calls } = fakeUpstream([[/127\.0\.0\.1/, () => new Response('local')]]);
+  const resource = await createFetcher({ fetch }).fetchResource('http://127.0.0.1:8080/file.txt');
+  assert.equal(await text(resource.body), 'local');
+  assert.equal(calls.length, 1);
+});
+
+test('allowPrivateNetwork: false blocks private targets, including via DNS and redirects', async () => {
+  const lookup = async host => [{ address: host === 'internal.test' ? '10.0.0.5' : '203.0.113.7', family: 4 }];
+  const { fetch, calls } = fakeUpstream([
+    ['https://public.test/jump', () => new Response(null, { status: 302, headers: { location: 'http://192.168.1.1/' } })],
+    ['https://public.test/ok', () => new Response('ok')]
+  ]);
+  const fetcher = createFetcher({ fetch, lookup, limits: { allowPrivateNetwork: false } });
+  for (const url of ['http://127.0.0.1/secret', 'http://[::1]/', 'https://internal.test/a', 'https://public.test/jump']) {
+    await assert.rejects(fetcher.fetchResource(url), error => error.code === 'PRIVATE_ADDRESS', url);
+  }
+  assert.equal(await text((await fetcher.fetchResource('https://public.test/ok')).body), 'ok');
+  assert.deepEqual(calls.map(call => call.url), ['https://public.test/jump', 'https://public.test/ok']);
+
+  const failing = createFetcher({ fetch, lookup: async () => { throw new Error('ENOTFOUND'); }, limits: { allowPrivateNetwork: false } });
+  await assert.rejects(failing.fetchResource('https://nowhere.test/a'), error => error.code === 'DNS_FAILED');
 });

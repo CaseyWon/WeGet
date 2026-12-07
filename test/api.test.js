@@ -60,12 +60,12 @@ test('POST /api/parse validates input and maps upstream errors', async () => {
     ['https://mp.weixin.qq.com/s/blocked', () => new Response('<p>访问过于频繁</p>')],
     ['https://mp.weixin.qq.com/s/gone', () => new Response('', { status: 404 })],
     ['https://mp.weixin.qq.com/s/huge', () => new Response(byteStream(3 * 1024 * 1024))],
-    ['https://mp.weixin.qq.com/s/redirect', () => new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:22/' } })]
+    ['https://mp.weixin.qq.com/s/redirect', () => new Response(null, { status: 302, headers: { location: 'ftp://127.0.0.1/' } })]
   ];
   const config = testConfig({ maxArticleBytes: 1024 * 1024 });
   await withServer({ routes, config }, async server => {
     const cases = [
-      [{ url: 'https://example.com/s/x' }, 400],
+      [{ url: 'javascript:alert(1)' }, 400],
       [{ url: 'not a url' }, 400],
       [{}, 400],
       [{ url: 'https://mp.weixin.qq.com/s/blocked' }, 503],
@@ -81,6 +81,25 @@ test('POST /api/parse validates input and maps upstream errors', async () => {
       assert.ok(body.code);
       assert.ok(body.requestId);
     }
+  });
+});
+
+test('POST /api/parse expands short links and reports the final article URL', async () => {
+  const routes = defaultRoutes([['https://c1n.cn/AbCd', () => new Response(null, { status: 302, headers: { location: ARTICLE_URL } })]]);
+  await withServer({ routes }, async server => {
+    const response = await server.post('/api/parse', { url: 'https://c1n.cn/AbCd' });
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.article.sourceUrl, ARTICLE_URL);
+    assert.equal(body.article.title, '一篇测试文章');
+    assert.equal(body.total, 3);
+  });
+});
+
+test('STRICT_HOSTS mode rejects non-WeChat links', async () => {
+  await withServer({ config: testConfig({ strictHosts: true }) }, async server => {
+    const response = await server.post('/api/parse', { url: 'https://c1n.cn/AbCd' });
+    assert.equal(response.status, 400);
   });
 });
 

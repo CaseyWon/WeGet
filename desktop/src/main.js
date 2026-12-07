@@ -1,14 +1,15 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, protocol, session, shell } from 'electron';
 import { createWriteStream } from 'node:fs';
-import { mkdir, rename, rm } from 'node:fs/promises';
+import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline as pipeStreams, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { writeArchive } from './shared/archive.js';
 import { ByteLimit, createFetcher } from './shared/fetcher.js';
+import { isFileUrl, readLocalSource } from './shared/local.js';
 import { extensionFromUrl, parseWeChatArticle } from './shared/parser.js';
-import { createSigner, isArticleHost, isResourceHost, safeUrl, sanitizeFilename } from './shared/security.js';
+import { anyHost, createSigner, safeUrl, sanitizeFilename } from './shared/security.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rendererRoot = path.join(__dirname, 'renderer');
@@ -46,8 +47,24 @@ function fileExtension(contentType = '', url = '') {
 
 function verifiedUrl(item) {
   const url = String(item?.url || '');
-  if (!verify(url, String(item?.token || ''))) throw new Error('资源签名已失效，请重新解析文章');
-  return safeUrl(url, isResourceHost).toString();
+  if (!verify(url, String(item?.token || ''))) throw new Error('资源签名已失效，请重新解析');
+  if (!fetcher.resourceAllowed(url)) throw new Error('不允许下载该资源');
+  return url;
+}
+
+// 本机文件不受单个资源大小限制（限制只用来防止网络资源过大）。
+function resourceLimit(resource) {
+  return new ByteLimit(resource.local ? Infinity : MAX_RESOURCE_BYTES);
+}
+
+/** 文件在资源管理器中选中显示，文件夹直接打开。 */
+async function showInFolder(target) {
+  let info;
+  try { info = await stat(target); } catch { throw new Error(`找不到路径：${target}`); }
+  if (!info.isDirectory()) return shell.showItemInFolder(target);
+  const failure = await shell.openPath(target);
+  if (failure) throw new Error(failure);
+  return undefined;
 }
 
 async function replaceWithTemp(tempPath, finalPath) {
@@ -95,7 +112,7 @@ function registerProtocols() {
       if (!verify(url, requestUrl.searchParams.get('token') || '')) return new Response('Forbidden', { status: 403 });
       // 预览用文章里的压缩图即可，原图只在保存时下载。
       const resource = await fetcher.fetchResource(url, { preferOriginal: false });
-      const limited = pipeStreams(resource.body, new ByteLimit(MAX_RESOURCE_BYTES), () => {});
+      const limited = pipeStreams(resource.body, resourceLimit(resource), () => {});
       return new Response(Readable.toWeb(limited), {
         status: 200,
         headers: {
@@ -115,11 +132,16 @@ function registerIpc() {
 
   ipcMain.handle('article:parse', async (event, payload) => {
     assertTrustedSender(event);
-    const { url, html } = await fetcher.fetchArticleHtml(payload?.url);
-    const parsed = parseWeChatArticle(html, url.toString());
-    const resources = parsed.resources.filter(item => {
-      try { return isResourceHost(new URL(item.url).hostname); } catch { return false; }
-    }).map(item => ({
+    const input = String(payload?.url ?? '');
+    const localPath = fetcher.localPathFor(input);
+    let parsed;
+    if (localPath) {
+      parsed = await readLocalSource(localPath);
+    } else {
+      const { url, html } = await fetcher.fetchArticleHtml(input);
+      parsed = parseWeChatArticle(html, url.toString());
+    }
+    const resources = parsed.resources.filter(item => fetcher.resourceAllowed(item.url)).map(item => ({
       ...item, token: sign(item.url),
       previewUrl: PREVIEW_TYPES.has(item.type) ? previewUrl(item.url) : ''
     }));
@@ -129,8 +151,21 @@ function registerIpc() {
 
   ipcMain.handle('article:open-source', async (event, payload) => {
     assertTrustedSender(event);
-    const url = safeUrl(payload?.url, isArticleHost);
+    // 本地来源用资源管理器打开；网络链接只允许 http/https，用系统浏览器打开。
+    if (isFileUrl(payload?.url)) {
+      await showInFolder(fileURLToPath(String(payload.url)));
+      return { ok: true };
+    }
+    const url = safeUrl(payload?.url, anyHost);
     await shell.openExternal(url.toString());
+    return { ok: true };
+  });
+
+  ipcMain.handle('resource:reveal', async (event, item) => {
+    assertTrustedSender(event);
+    const url = verifiedUrl(item);
+    if (!isFileUrl(url)) throw new Error('只能打开本地文件所在的文件夹');
+    await showInFolder(fileURLToPath(url));
     return { ok: true };
   });
 
@@ -149,7 +184,7 @@ function registerIpc() {
     await mkdir(path.dirname(finalPath), { recursive: true });
     const tempPath = `${finalPath}.part-${process.pid}`;
     try {
-      await pipeline(resource.body, new ByteLimit(MAX_RESOURCE_BYTES), createWriteStream(tempPath));
+      await pipeline(resource.body, resourceLimit(resource), createWriteStream(tempPath));
       await replaceWithTemp(tempPath, finalPath);
     } catch (error) {
       await rm(tempPath, { force: true });
@@ -165,8 +200,8 @@ function registerIpc() {
     const items = requested.flatMap(item => {
       try { return [{ url: verifiedUrl(item), name: String(item.name || '') }]; } catch { return []; }
     });
-    if (!items.length) throw new Error('资源签名已失效，请重新解析文章');
-    const articleTitle = sanitizeFilename(payload?.articleTitle || '公众号文章');
+    if (!items.length) throw new Error('资源签名已失效，请重新解析');
+    const articleTitle = sanitizeFilename(payload?.articleTitle || 'WeGet');
     const chosen = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
       title: '导出资源包', defaultPath: path.join(app.getPath('downloads'), `${articleTitle}-资源.zip`),
       buttonLabel: '导出 ZIP', filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }]

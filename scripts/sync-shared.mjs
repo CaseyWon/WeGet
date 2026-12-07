@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const SHARED_MODULES = ['parser.js', 'security.js', 'fetcher.js', 'archive.js'];
+export const SHARED_MODULES = ['parser.js', 'security.js', 'local.js', 'fetcher.js', 'archive.js'];
 export const TARGET_DIR = path.join(ROOT, 'desktop', 'src', 'shared');
 
 export function expectedContent(name) {

@@ -5,7 +5,6 @@ const parseButton = document.querySelector('#parse-button');
 const loading = document.querySelector('#loading');
 const loadingCopy = document.querySelector('#loading-copy');
 const results = document.querySelector('#results');
-const intro = document.querySelector('#intro');
 const filters = document.querySelector('#filters');
 const grid = document.querySelector('#resource-grid');
 const emptyFilter = document.querySelector('#empty-filter');
@@ -19,7 +18,6 @@ const typeNames = { all: '全部', head: '头图', card: '卡片图', image: '�
 let data = null;
 let activeType = 'all';
 let selected = new Set();
-let loadingTimer;
 
 function showToast(message, isError = false) {
   toast.textContent = message;
@@ -46,7 +44,7 @@ function errorMessage(response, payload, fallback) {
 }
 
 function safeFilename(value) {
-  return String(value).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 60) || '公众号文章';
+  return String(value).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 60) || 'WeGet';
 }
 
 function formatDate(iso) {
@@ -54,16 +52,18 @@ function formatDate(iso) {
   return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' }).format(new Date(iso));
 }
 
-function setLoading(on) {
+// 与服务端 localPathFromInput 的判断保持一致：盘符路径、UNC 路径、file://、~/ 和 / 开头的路径。
+function looksLocal(value) {
+  const text = String(value).trim().replace(/^["']|["']$/g, '');
+  return /^(file:|[a-z]:([\\/]|$)|\\\\|~([\\/]|$)|\/(?!\/))/i.test(text);
+}
+
+function setLoading(on, local = false) {
   loading.hidden = !on;
   parseButton.disabled = on;
   parseButton.querySelector('span').textContent = on ? '正在解析' : '开始解析';
-  clearInterval(loadingTimer);
   if (on) {
-    const messages = ['正在连接微信服务器…', '正在识别文章结构…', '正在整理媒体资源…', '马上就好，正在生成预览…'];
-    let index = 0;
-    loadingCopy.textContent = messages[index];
-    loadingTimer = setInterval(() => { index = Math.min(index + 1, messages.length - 1); loadingCopy.textContent = messages[index]; }, 1800);
+    loadingCopy.textContent = local ? '正在读取…' : '正在解析…';
     loading.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 }
@@ -72,7 +72,8 @@ function renderFilters() {
   filters.innerHTML = typeOrder.map(type => {
     const count = type === 'all' ? data.total : (data.counts[type] || 0);
     if (type !== 'all' && count === 0) return '';
-    return `<button class="filter${activeType === type ? ' active' : ''}" type="button" data-type="${type}" role="tab">${typeNames[type]} <span>${count}</span></button>`;
+    const label = type === 'image' && data.article.local ? '图片' : typeNames[type];
+    return `<button class="filter${activeType === type ? ' active' : ''}" type="button" data-type="${type}" role="tab">${label} <span>${count}</span></button>`;
   }).join('');
 }
 
@@ -81,6 +82,29 @@ function fileKind(resource) {
     const url = new URL(resource.url);
     return (url.searchParams.get('wx_fmt') || url.pathname.split('.').pop() || resource.type).slice(0, 5).toUpperCase();
   } catch { return resource.type.toUpperCase(); }
+}
+
+function isLocalResource(resource) {
+  return /^file:/i.test(resource.url);
+}
+
+// 本地文件不需要下载，按钮改为打开它所在的文件夹。
+function actionHtml(resource) {
+  const name = escapeHtml(resource.name);
+  if (isLocalResource(resource)) {
+    return `<button class="single-download reveal-button" type="button" title="打开所在文件夹" aria-label="打开 ${name} 所在文件夹"><svg viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg></button>`;
+  }
+  return `<a class="single-download" href="${escapeHtml(resource.downloadUrl)}" title="下载 ${name}" aria-label="下载 ${name}">
+        <svg viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M5 20h14"/></svg>
+      </a>`;
+}
+
+async function revealOnServer(url, token) {
+  try {
+    const response = await fetch('/api/reveal', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, token }) });
+    if (!response.ok) throw new Error(errorMessage(response, await readJson(response), '打开文件夹失败'));
+    showToast('已打开所在文件夹');
+  } catch (error) { showToast(error.message || '打开文件夹失败', true); }
 }
 
 function cardHtml(resource) {
@@ -94,10 +118,8 @@ function cardHtml(resource) {
       ${visual}
     </div>
     <div class="resource-info">
-      <div><p class="resource-name" title="${escapeHtml(resource.name)}">${escapeHtml(resource.name)}</p><p class="resource-origin">${escapeHtml(resource.source || 'WECHAT ASSET')}</p></div>
-      <a class="single-download" href="${escapeHtml(resource.downloadUrl)}" title="下载 ${escapeHtml(resource.name)}" aria-label="下载 ${escapeHtml(resource.name)}">
-        <svg viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M5 20h14"/></svg>
-      </a>
+      <div><p class="resource-name" title="${escapeHtml(resource.name)}">${escapeHtml(resource.name)}</p><p class="resource-origin">${escapeHtml(resource.source || '')}</p></div>
+      ${actionHtml(resource)}
     </div>
   </article>`;
 }
@@ -123,15 +145,18 @@ function renderResult(payload) {
   activeType = 'all';
   selected = new Set();
   document.querySelector('#article-title').textContent = data.article.title;
-  document.querySelector('#article-meta').textContent = [data.article.author, formatDate(data.article.publishedAt)].filter(Boolean).join(' · ');
-  document.querySelector('#source-link').href = data.article.sourceUrl;
+  const local = Boolean(data.article.local);
+  document.querySelector('#article-meta').textContent = [data.article.author, local ? data.article.localPath : '', formatDate(data.article.publishedAt)].filter(Boolean).join(' · ');
+  // 浏览器不能直接打开 file:// 地址，本地来源改为请求服务端打开所在文件夹。
+  const sourceLink = document.querySelector('#source-link');
+  sourceLink.firstChild.textContent = local ? '打开文件夹 ' : '查看原文 ';
+  sourceLink.href = local ? '#' : data.article.sourceUrl;
   document.querySelector('#total-count').textContent = data.total;
   const cover = data.resources.find(item => item.type === 'head') || data.resources.find(item => ['image', 'card'].includes(item.type));
-  document.querySelector('#summary-cover').innerHTML = cover ? `<img src="${escapeHtml(cover.previewUrl)}" alt="文章封面">` : '<span>WG</span>';
+  document.querySelector('#summary-cover').innerHTML = cover ? `<img src="${escapeHtml(cover.previewUrl)}" alt="封面">` : '<span>WG</span>';
   renderFilters();
   renderGrid();
   results.hidden = false;
-  intro.hidden = true;
   setTimeout(() => results.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
 }
 
@@ -139,17 +164,18 @@ form.addEventListener('submit', async event => {
   event.preventDefault();
   const url = urlInput.value.trim();
   if (!url) return;
-  setLoading(true);
+  setLoading(true, looksLocal(url));
   results.hidden = true;
   try {
     const response = await fetch('/api/parse', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url }) });
     const payload = await readJson(response);
     if (!response.ok) throw new Error(errorMessage(response, payload, '解析失败'));
     renderResult(payload);
-    showToast(`解析完成，共找到 ${payload.total} 项资源`);
+    showToast(payload.article.truncated
+      ? `文件较多，已列出前 ${payload.total} 项`
+      : `解析完成，共找到 ${payload.total} 项资源`);
   } catch (error) {
     results.hidden = true;
-    intro.hidden = false;
     showToast(error.message || '解析失败，请稍后重试', true);
   } finally { setLoading(false); }
 });
@@ -175,10 +201,21 @@ grid.addEventListener('change', event => {
   updateSelection();
 });
 
+document.querySelector('#source-link').addEventListener('click', event => {
+  if (!data?.article.local) return;
+  event.preventDefault();
+  revealOnServer(data.article.sourceUrl, data.article.revealToken);
+});
+
 grid.addEventListener('click', event => {
-  if (event.target.closest('a, input')) return;
   const card = event.target.closest('.resource-card');
   if (!card) return;
+  if (event.target.closest('.reveal-button')) {
+    const resource = data.resources.find(item => item.id === card.dataset.id);
+    if (resource) revealOnServer(resource.url, resource.token);
+    return;
+  }
+  if (event.target.closest('a, input')) return;
   const checkbox = card.querySelector('.resource-check');
   checkbox.checked = !checkbox.checked;
   checkbox.dispatchEvent(new Event('change', { bubbles: true }));

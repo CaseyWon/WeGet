@@ -14,6 +14,35 @@ export function isResourceHost(hostname = '') {
   return RESOURCE_DOMAINS.some(domain => host === domain || host.endsWith(`.${domain}`));
 }
 
+/** 不限制域名（宽松模式使用），仍要求 http/https 且不含账号信息。 */
+export function anyHost() {
+  return true;
+}
+
+function ipv4ToInt(address) {
+  return address.split('.').reduce((total, part) => (total << 8) + Number(part), 0) >>> 0;
+}
+
+const PRIVATE_IPV4 = [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3]
+].map(([base, bits]) => [ipv4ToInt(base), bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0]);
+
+/** 是否为本机、内网、链路本地、组播等不应被服务端代为访问的地址。 */
+export function isPrivateAddress(address = '') {
+  const value = String(address).toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  const mapped = value.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) return isPrivateAddress(mapped[1]);
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(value)) {
+    const ip = ipv4ToInt(value);
+    return PRIVATE_IPV4.some(([base, mask]) => ((ip & mask) >>> 0) === base);
+  }
+  if (value.includes(':')) {
+    return value === '::' || value === '::1' || /^f[cd]/.test(value) || /^fe[89ab]/.test(value) || /^ff/.test(value);
+  }
+  return false;
+}
+
 /** 校验 URL 的协议与域名；不通过时抛出 status=400 的错误。 */
 export function safeUrl(raw, hostValidator) {
   let url;

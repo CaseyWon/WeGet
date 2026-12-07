@@ -10,6 +10,9 @@ test('uses safe defaults', () => {
   assert.equal(config.trustProxy, false);
   assert.equal(config.logLevel, 'info');
   assert.equal(config.signingSecret, undefined);
+  assert.equal(config.strictHosts, false, 'no domain allowlist by default');
+  assert.equal(config.allowPrivateNetwork, true, 'private network allowed by default');
+  assert.equal(config.allowLocalFiles, true, 'local folders allowed by default');
   assert.ok(Object.isFrozen(config));
 });
 
@@ -27,6 +30,11 @@ test('reads overrides from the environment', () => {
   assert.equal(loadConfig({ TRUST_PROXY: 'loopback' }).trustProxy, 'loopback');
   assert.equal(loadConfig({ TRUST_PROXY: 'true' }).trustProxy, true);
   assert.equal(loadConfig({ NODE_ENV: 'test' }).logLevel, 'silent');
+  const strict = loadConfig({ STRICT_HOSTS: 'true', ALLOW_PRIVATE_NETWORK: 'false' });
+  assert.equal(strict.strictHosts, true);
+  assert.equal(strict.allowPrivateNetwork, false);
+  assert.equal(loadConfig({ ALLOW_LOCAL_FILES: 'false' }).allowLocalFiles, false);
+  assert.equal(loadConfig({ STRICT_HOSTS: '0', ALLOW_PRIVATE_NETWORK: 'yes' }).allowPrivateNetwork, true);
 });
 
 test('fails fast on invalid values', () => {
@@ -35,4 +43,5 @@ test('fails fast on invalid values', () => {
   assert.throws(() => loadConfig({ MAX_RESOURCE_MB: '1.5' }), /MAX_RESOURCE_MB/);
   assert.throws(() => loadConfig({ SIGNING_SECRET: 'short' }), /SIGNING_SECRET/);
   assert.throws(() => loadConfig({ LOG_LEVEL: 'verbose' }), /LOG_LEVEL/);
+  assert.throws(() => loadConfig({ STRICT_HOSTS: 'maybe' }), /STRICT_HOSTS/);
 });

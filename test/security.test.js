@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  contentDisposition, createSigner, isArticleHost, isInlineSafeType, isResourceHost, safeUrl, sanitizeFilename
+  anyHost, contentDisposition, createSigner, isArticleHost, isInlineSafeType, isPrivateAddress, isResourceHost, safeUrl, sanitizeFilename
 } from '../lib/security.js';
 
 test('article host allowlist is exact', () => {
@@ -20,6 +20,11 @@ test('resource host allowlist matches domain suffixes only', () => {
   for (const host of ['qpic.cn.evil.com', 'evilqpic.cn', 'qq.com.cn', 'localhost', '127.0.0.1', '169.254.169.254']) {
     assert.equal(isResourceHost(host), false, host);
   }
+});
+
+test('anyHost accepts every host but safeUrl still requires http(s)', () => {
+  assert.equal(safeUrl('https://c1n.cn/x', anyHost).hostname, 'c1n.cn');
+  assert.throws(() => safeUrl('file:///etc/passwd', anyHost), error => error.status === 400);
 });
 
 test('safeUrl rejects bad schemes, credentials and foreign hosts with status 400', () => {
@@ -86,6 +91,16 @@ test('contentDisposition encodes UTF-8 names per RFC 5987', () => {
   assert.ok(header.includes('%28') && header.includes('%29'));
   assert.match(contentDisposition('a.png', true), /^inline;/);
   assert.ok(!contentDisposition('a"b\\c.txt').includes('"b'), 'quotes cannot break out of filename');
+});
+
+test('isPrivateAddress recognises loopback, private and link-local ranges', () => {
+  for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254',
+    '100.64.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255', '::1', '::', 'fe80::1', 'fd00::1', '::ffff:192.168.0.1', '[::1]']) {
+    assert.equal(isPrivateAddress(ip), true, ip);
+  }
+  for (const ip of ['8.8.8.8', '203.0.113.7', '172.32.0.1', '11.0.0.1', '2408:8000::1', '::ffff:8.8.8.8', 'example.com']) {
+    assert.equal(isPrivateAddress(ip), false, ip);
+  }
 });
 
 test('only media types may be served inline', () => {

@@ -71,8 +71,9 @@ test('publishedAt comes from ct and ignores look-alike variables', () => {
 
 test('falls back to defaults for an empty page', () => {
   const result = parseWeChatArticle('', sourceUrl);
-  assert.equal(result.article.title, '未命名文章');
+  assert.equal(result.article.title, '未命名页面');
   assert.equal(result.article.author, '微信公众号');
+  assert.equal(parseWeChatArticle('', 'https://example.com/post').article.author, 'example.com', 'other sites fall back to the host');
   assert.equal(result.total, 0);
   assert.deepEqual(result.counts, { head: 0, card: 0, image: 0, video: 0, audio: 0, file: 0 });
 });
