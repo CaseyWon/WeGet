@@ -4,7 +4,7 @@
 
 从微信公众号文章中提取头图、卡片图、正文图片、视频、音频和附件。
 
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Electron](https://img.shields.io/badge/Electron-44-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![Platform](https://img.shields.io/badge/Desktop-Windows%20x64-0078D4?logo=windows11&logoColor=white)](#构建-windows-安装包)
 [![Tests](https://img.shields.io/badge/tests-passing-D8FF46?logoColor=171714)](#测试)
@@ -60,7 +60,7 @@ flowchart LR
 
 | 依赖 | 要求 |
 | --- | --- |
-| Node.js | 20 或更高版本 |
+| Node.js | 22 或更高版本（见 `.nvmrc`） |
 | npm | 随 Node.js 安装，建议使用当前 LTS 自带版本 |
 | Web 版系统 | Windows、macOS 或 Linux |
 | 桌面版构建 | Windows 10/11 x64 |
@@ -113,7 +113,35 @@ npm start
 | `POST` | `/api/parse` | 抓取文章并返回分类后的资源列表 |
 | `GET` | `/api/resource` | 使用签名地址预览或下载单个资源 |
 | `POST` | `/api/download` | 将选中资源打包为 ZIP |
-| `GET` | `/api/health` | 服务健康检查 |
+| `GET` | `/api/health` | 服务健康检查（含版本号与运行时长） |
+
+接口出错时统一返回 JSON：`{ "error": "可展示的中文说明", "code": "机器可读错误码", "requestId": "..." }`，并带 `X-Request-Id` 响应头，便于对照服务端日志排查。常见状态码：
+
+| 状态码 | 含义 |
+| --- | --- |
+| 400 | 链接格式不正确、域名不在白名单、请求体不是合法 JSON |
+| 403 | 下载签名无效或已过期，需要重新解析文章 |
+| 413 | 请求体或资源超过大小限制 |
+| 429 | 请求过于频繁（带 `Retry-After`） |
+| 502 / 503 / 504 | 微信或资源服务器异常、拦截访问、超时 |
+
+ZIP 打包时，单项资源下载失败不会中断整个包，失败项会写进包内的 `未能下载的资源.txt`。
+
+### 配置
+
+所有配置都通过环境变量设置，均有默认值，非法值会在启动时直接报错。完整列表和说明见 [`.env.example`](.env.example)，常用项：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PORT` / `HOST` | `4173` / `0.0.0.0` | 监听端口与地址 |
+| `SIGNING_SECRET` | 启动时随机生成 | 下载签名密钥，至少 32 字符；多实例部署必须设置为相同值 |
+| `TOKEN_TTL_SECONDS` | `21600` | 下载签名有效期 |
+| `MAX_RESOURCE_MB` / `MAX_ARCHIVE_MB` | `50` / `1024` | 单个资源 / 单个 ZIP 的大小上限 |
+| `RATE_LIMIT_MAX` | `30` | 每个 IP 每分钟可调用解析、打包接口的次数，`0` 为关闭 |
+| `TRUST_PROXY` | 不信任 | 部署在反向代理后时设置，限流才能识别真实 IP |
+| `LOG_LEVEL` | `info` | 日志为 JSON 行格式，输出到 stdout |
+
+服务收到 `SIGTERM` / `SIGINT` 后会停止接收新连接，等待进行中的下载完成（最长 `SHUTDOWN_TIMEOUT_MS`）再退出，适合容器和进程管理器。
 
 ## 运行桌面版
 
@@ -177,33 +205,36 @@ npm run build:win
 
 CI 中应把 `WIN_CSC_LINK` 和 `WIN_CSC_KEY_PASSWORD` 放入密钥管理服务。签名方式和证书要求以 [electron-builder Windows 代码签名文档](https://www.electron.build/docs/features/code-signing/code-signing-win/)为准。
 
-## 测试
+## 开发与测试
 
-在项目根目录运行全部测试：
+| 命令 | 作用 |
+| --- | --- |
+| `npm test` | 运行全部测试（Web + 桌面端共享模块），不访问真实网络 |
+| `npm run test:coverage` | 运行测试并检查覆盖率门槛（行 90% / 分支 85% / 函数 80%） |
+| `npm run lint` | ESLint 检查 |
+| `npm run sync:shared` | 把 `lib/` 中的共享模块同步到桌面端 |
+| `npm run check` | 提交前一键检查：lint + 共享模块同步 + 覆盖率测试 |
+| `npm run audit:prod` | 审计生产依赖漏洞（使用 npm 官方源，镜像源不支持审计接口） |
 
-```bash
-npm test
-```
+测试分层：
 
-只运行桌面端测试：
+| 层级 | 文件 | 覆盖内容 |
+| --- | --- | --- |
+| 单元 | `test/parser.test.js` | 元数据、资源分类、去重、命名、脚本变量提取、真实结构样本 |
+| 单元 | `test/security.test.js` | 域名白名单、签名与过期、文件名清理、Content-Disposition |
+| 单元 | `test/fetcher.test.js` | 重定向校验（SSRF）、超时与重试、大小限制、原图回退 |
+| 单元 | `test/archive.test.js` | ZIP 写入、重名处理、失败清单、总大小预算、中途失败与取消 |
+| 集成 | `test/api.test.js` | 全部 HTTP 接口、错误格式、安全响应头、限流、上游异常不崩溃 |
+| 进程 | `test/server.test.js` | 真实启动、健康检查、配置错误退出、优雅停机 |
+| 一致性 | `test/shared-sync.test.js` | 桌面端共享模块与 `lib/` 一致、前端页面兼容 CSP |
 
-```bash
-cd desktop
-npm test
-```
-
-当前测试覆盖：
-
-- 文章元数据与资源类型解析
-- 协议相对地址标准化与危险协议过滤
-- 微信文章域名和腾讯资源域名白名单
-- 下载签名校验与 Windows 文件名清理
+所有测试用注入的假上游代替真实微信请求，可离线稳定运行。CI（`.github/workflows/ci.yml`）在 Node 22 / 24 上执行 lint、覆盖率测试和生产依赖审计，并在 Windows 上运行桌面端测试。
 
 提交前建议执行：
 
 ```bash
 npm ci
-npm test
+npm run check
 cd desktop
 npm ci
 npm test
@@ -217,8 +248,12 @@ npm run pack
 - 文章抓取仅接受微信文章域名
 - 资源代理仅接受腾讯和微信资源域名
 - 每次重定向都会重新校验目标域名
-- 下载地址由进程内 HMAC 签名，服务重启后需重新解析
-- 文章页面限制为 8 MB，单个资源限制为 50 MB，单次最多导出 100 项
+- 下载地址带 HMAC 签名和过期时间；未设置 `SIGNING_SECRET` 时服务重启后需重新解析
+- 文章页面限制为 8 MB（边读边计数，不会整页读入内存），单个资源限制为 50 MB，单次最多导出 100 项、总计 1 GB
+- 代理返回的资源带 `nosniff` 和沙箱 CSP，只有图片、音视频允许内联展示，防止借代理在本站执行脚本
+- 页面带 CSP、`X-Frame-Options`、`Referrer-Policy` 等安全响应头
+- 解析和打包接口按 IP 限流
+- 对外只返回可展示的错误信息，内部堆栈只写入日志
 
 ### Electron 边界
 
@@ -233,24 +268,31 @@ npm run pack
 
 ```text
 WeGet/
-├─ lib/
-│  └─ parser.js               # Web 文章解析器
+├─ lib/                      # 核心模块（Web 与桌面端共用）
+│  ├─ app.js                  # Express 应用：路由、安全头、限流、错误处理
+│  ├─ config.js               # 环境变量配置与校验
+│  ├─ logger.js               # JSON 结构化日志
+│  ├─ parser.js               # 文章解析器（共享）
+│  ├─ security.js             # 域名白名单、签名、文件名（共享）
+│  ├─ fetcher.js              # 受控抓取：重定向校验、超时、大小限制（共享）
+│  └─ archive.js              # ZIP 流式打包（共享）
+├─ scripts/
+│  └─ sync-shared.mjs         # 把共享模块同步到 desktop/src/shared
 ├─ public/
 │  ├─ index.html              # Web 页面
 │  ├─ app.js                  # Web 交互
 │  └─ styles.css              # Web 样式
-├─ test/
-│  └─ parser.test.js          # Web 解析测试
+├─ test/                     # 单元、集成、进程级测试与样本文章
 ├─ desktop/
 │  ├─ src/
 │  │  ├─ main.js              # Electron 主进程、协议与下载
 │  │  ├─ preload.cjs          # 受限 IPC 桥接
-│  │  ├─ parser.js            # 桌面文章解析器
-│  │  ├─ security.js          # 域名、签名与文件名校验
+│  │  ├─ shared/              # 由 npm run sync:shared 生成，请勿直接修改
 │  │  └─ renderer/            # 桌面界面
 │  ├─ test/                   # 桌面解析与安全测试
 │  └─ package.json            # Electron Builder 配置
-├─ server.js                  # Express 服务和下载代理
+├─ server.js                  # 启动入口：监听端口、优雅停机
+├─ .env.example               # 配置项说明
 └─ package.json               # Web 脚本与依赖
 ```
 

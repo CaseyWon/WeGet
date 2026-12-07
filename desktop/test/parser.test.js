@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseWeChatArticle } from '../src/parser.js';
+import { parseWeChatArticle } from '../src/shared/parser.js';
 
 const sourceUrl = 'https://mp.weixin.qq.com/s/example';
 const fixture = `<!doctype html><html><head>

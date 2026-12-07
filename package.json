@@ -8,14 +8,31 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test"
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "test": "node --test",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-exclude=\"test/**\" --test-coverage-exclude=\"desktop/**\" --test-coverage-exclude=\"scripts/**\" --test-coverage-lines=90 --test-coverage-branches=85 --test-coverage-functions=80",
+    "sync:shared": "node scripts/sync-shared.mjs",
+    "check:shared": "node scripts/sync-shared.mjs --check",
+    "audit:prod": "npm audit --omit=dev --registry=https://registry.npmjs.org",
+    "check": "npm run lint && npm run check:shared && npm run test:coverage"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "dependencies": {
-    "archiver": "^7.0.1",
-    "cheerio": "^1.1.2",
-    "express": "^5.1.0"
+    "archiver": "^8.0.0",
+    "cheerio": "^1.2.0",
+    "express": "^5.3.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0"
+  },
+  "overrides": {
+    "readdir-glob": {
+      "minimatch": "^11.0.10"
+    }
   }
 }

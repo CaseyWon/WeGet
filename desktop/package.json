@@ -12,14 +12,17 @@
     "dev": "electron .",
     "test": "node --test",
     "pack": "electron-builder --dir --config.directories.output=release-unpacked",
-    "build:win": "electron-builder --win nsis --config.directories.output=release-installer"
+    "build:win": "electron-builder --win nsis --config.directories.output=release-installer",
+    "prestart": "node ../scripts/sync-shared.mjs",
+    "prepack": "node ../scripts/sync-shared.mjs --check",
+    "prebuild:win": "node ../scripts/sync-shared.mjs --check"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "dependencies": {
-    "archiver": "^7.0.1",
-    "cheerio": "^1.1.2"
+    "archiver": "^8.0.0",
+    "cheerio": "^1.2.0"
   },
   "build": {
     "appId": "com.weget.desktop",
@@ -47,5 +50,10 @@
   "devDependencies": {
     "electron": "^44.0.0",
     "electron-builder": "^26.15.3"
+  },
+  "overrides": {
+    "readdir-glob": {
+      "minimatch": "^11.0.10"
+    }
   }
 }

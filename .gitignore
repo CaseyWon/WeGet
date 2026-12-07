@@ -1,5 +1,10 @@
 node_modules/
 .learnings/
 .env
+.env.*
+!.env.example
 npm-debug.log*
 *.zip
+*.part-*
+coverage/
+.claude/

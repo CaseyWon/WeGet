@@ -32,6 +32,23 @@ function escapeHtml(value = '') {
   return String(value).replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]);
 }
 
+// 服务端异常时响应体可能不是 JSON（如网关返回的 HTML），不能直接 response.json()。
+async function readJson(response) {
+  const text = await response.text();
+  try { return text ? JSON.parse(text) : {}; } catch { return {}; }
+}
+
+function errorMessage(response, payload, fallback) {
+  if (payload.error) return payload.error;
+  if (response.status === 429) return '请求过于频繁，请稍后再试';
+  if (response.status >= 500) return `服务暂时不可用（${response.status}），请稍后重试`;
+  return fallback;
+}
+
+function safeFilename(value) {
+  return String(value).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 60) || '公众号文章';
+}
+
 function formatDate(iso) {
   if (!iso) return '';
   return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' }).format(new Date(iso));
@@ -126,8 +143,8 @@ form.addEventListener('submit', async event => {
   results.hidden = true;
   try {
     const response = await fetch('/api/parse', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url }) });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || '解析失败');
+    const payload = await readJson(response);
+    if (!response.ok) throw new Error(errorMessage(response, payload, '解析失败'));
     renderResult(payload);
     showToast(`解析完成，共找到 ${payload.total} 项资源`);
   } catch (error) {
@@ -180,14 +197,15 @@ downloadButton.addEventListener('click', async () => {
   downloadButton.firstElementChild.style.animation = 'spin 1s linear infinite';
   try {
     const response = await fetch('/api/download', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ resources }) });
-    if (!response.ok) { const payload = await response.json(); throw new Error(payload.error || '打包失败'); }
+    if (!response.ok) throw new Error(errorMessage(response, await readJson(response), '打包失败'));
     const blob = await response.blob();
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
-    link.download = `${data.article.title.slice(0, 36)}-资源.zip`;
+    link.download = `${safeFilename(data.article.title)}-资源.zip`;
     document.body.append(link); link.click(); link.remove();
-    URL.revokeObjectURL(link.href);
-    showToast(`已打包 ${resources.length} 项资源`);
+    // 立即 revoke 会让部分浏览器（如 Firefox）取消下载，稍后再释放。
+    setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    showToast(`资源包已开始下载，共选择 ${resources.length} 项；未能获取的资源会列在包内清单中`);
   } catch (error) { showToast(error.message || '打包下载失败', true); }
   finally { downloadButton.disabled = false; downloadButton.firstElementChild.style.animation = ''; }
 });

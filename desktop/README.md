@@ -8,7 +8,7 @@ WeGet 的 Windows 桌面客户端。文章抓取、资源预览、文件保存�
 
 | 项目 | 要求 |
 | --- | --- |
-| Node.js | 20 或更高版本 |
+| Node.js | 22 或更高版本 |
 | npm | 使用 `package-lock.json` 对应版本 |
 | 开发系统 | Windows 10/11 x64 |
 | 安装器 | NSIS，由 electron-builder 自动下载 |
@@ -36,6 +36,8 @@ npm start
 | --- | --- | --- |
 | `npm start` | 启动桌面客户端 | Electron 窗口 |
 | `npm test` | 运行解析与安全测试 | 终端测试报告 |
+
+> 解析、安全、抓取、打包逻辑与 Web 版共用，源文件在仓库根目录 `lib/`，由 `npm run sync:shared`（根目录）同步到 `src/shared/`。`npm start` 会自动同步，`npm run pack` / `build:win` 会先检查是否已同步。
 | `npm run pack` | 构建未安装版 | `release-unpacked/win-unpacked/` |
 | `npm run build:win` | 构建 x64 NSIS 安装器 | `release-installer/*.exe` |
 

@@ -35,8 +35,8 @@ function showToast(message, isError = false) {
 
 function friendlyError(error, fallback) {
   return String(error?.message || fallback)
-    .replace(/^Error invoking remote method '[^']+': Error:\s*/, '')
-    .replace(/^Error:\s*/, '');
+    .replace(/^Error invoking remote method '[^']+':\s*/, '')
+    .replace(/^[A-Za-z]*Error:\s*/, '');
 }
 
 function escapeHtml(value = '') {
@@ -175,7 +175,10 @@ exportButton.addEventListener('click', async () => {
   exportButton.disabled = true; setStep(3);
   try {
     const result = await api.saveArchive({ articleTitle:data.article.title, resources });
-    if (!result.canceled) showToast(`资源包已导出到 ${result.path}`);
+    if (!result.canceled) {
+      const note = result.failed ? `，${result.failed} 项未能下载（见包内清单）` : '';
+      showToast(`资源包已导出到 ${result.path}${note}`, Boolean(result.failed));
+    }
   } catch (error) { showToast(friendlyError(error, '导出失败'), true); }
   finally { progress.hidden = true; exportButton.disabled = false; setStep(2); }
 });

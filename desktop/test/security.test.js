@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSigner, isArticleHost, isResourceHost, safeUrl, sanitizeFilename } from '../src/security.js';
+import { createSigner, isArticleHost, isResourceHost, safeUrl, sanitizeFilename } from '../src/shared/security.js';
 
 test('restricts article and resource domains', () => {
   assert.equal(isArticleHost('mp.weixin.qq.com'), true);
